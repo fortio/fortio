@@ -723,6 +723,56 @@ New since 1.18 the server has a `fortio/rest/run` endpoint similar to what the f
   - compatible with [flagger](https://github.com/fluxcd/flagger) and other webhooks;
   - New in 1.22: use `headers` JSON array to send headers (or multiple `&H=` query args).
 
+#### `rest/run` parameters
+
+Parameters can be supplied as URL query arguments or as string values in the POSTed JSON object. A nonempty query argument takes precedence over the JSON value. Consequently, numeric and duration values in JSON must be strings (for example, `"qps": "40"` and `"t": "30s"`); `headers` is the exception and is an array of strings. Boolean switches are enabled with the value `on`.
+
+`jsonPath` is a query argument that selects a nested JSON object, for example `jsonPath=.metadata`.
+
+Target and load-generation parameters:
+
+| Parameter | Description |
+|-----------|-------------|
+| `url` | Required target URL. TCP and UDP tests are selected by `tcp://` and `udp://` URL schemes. |
+| `runner` | Runner mode: `http` (default) or `grpc`. |
+| `qps` | Target queries per second; `0` requests maximum QPS. |
+| `c` | Number of connections/goroutines/threads. |
+| `n` | Run exactly this many calls instead of using duration-based execution. |
+| `t` | Test duration as a Go duration such as `30s` or `500ms`; `on` runs until stopped. |
+| `r` | Histogram lowest-bucket resolution in seconds. |
+| `p` | Comma-separated percentiles to calculate, for example `50,90,99`. |
+| `labels` | Additional labels/config data for the JSON result. |
+| `timeout` | HTTP connection and read timeout as a Go duration. |
+| `async` | Set to `on` to return the run ID immediately rather than waiting for results. |
+| `save` | Set to `on` to save the JSON result in the server's data directory. |
+| `jitter` | Set to `on` to de-synchronize parallel clients by 10%. |
+| `uniform` | Set to `on` to de-synchronize parallel clients' requests uniformly. |
+| `nocatchup` | Set to `on` to use exact fixed QPS without catching up after the target falls behind. |
+
+HTTP and connection parameters:
+
+| Parameter | Description |
+|-----------|-------------|
+| `payload` | Request payload string. |
+| `X` | HTTP method override. |
+| `H` / `headers` | Additional HTTP headers. Use repeated `H` query arguments or a JSON `headers` array such as `["Foo: bar"]`. |
+| `connection-reuse` | Connection reuse threshold range `min:max`, such as `10:30`. |
+| `resolve` | Resolve the target hostname to this IP address. |
+| `stdclient` | Set to `on` to use Go's standard `net/http` client instead of the fast client. |
+| `h2` | Set to `on` to attempt HTTP/2 over TLS or h2c. |
+| `sequential-warmup` | Set to `on` to perform HTTP(S) warmup sequentially. |
+| `https-insecure` | Set to `on` to skip TLS certificate verification. |
+| `log-errors` | Set to `on` to log HTTP error statuses as requests occur. |
+
+gRPC parameters (with `runner=grpc`):
+
+| Parameter | Description |
+|-----------|-------------|
+| `grpc-secure` | Set to `on` to use a secure gRPC connection. |
+| `ping` | Set to `on` to use gRPC ping instead of the health check. |
+| `grpc-ping-delay` | Delay between gRPC pings as a Go duration. |
+| `healthservice` | Service name to pass to the gRPC health check. |
+
 Examples:
 
 ```shell
