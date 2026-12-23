@@ -55,6 +55,8 @@ type HTTPRunnerResults struct {
 	// HTTP status code to abort the run on (-1 for connection or other socket error)
 	AbortOn int
 	aborter *periodic.Aborter
+	// Number of responses which didn't fit in the fast client's buffer (-httpbufferkb), excluding warmup.
+	TruncatedResponses int64 `json:",omitempty"`
 }
 
 // Run tests HTTP request fetching. Main call being run at the target QPS.
@@ -66,6 +68,9 @@ func (httpstate *HTTPRunnerResults) Run(ctx context.Context, t periodic.ThreadID
 	httpstate.RetCodes[code]++
 	httpstate.sizes.Record(float64(size))
 	httpstate.headerSizes.Record(float64(headerSize))
+	if fc, ok := httpstate.client.(*FastClient); ok && fc.truncated {
+		httpstate.TruncatedResponses++
+	}
 	if httpstate.AbortOn == code {
 		httpstate.aborter.Abort(false)
 		log.S(log.Info, "Aborted run because of http code",
@@ -252,6 +257,7 @@ func RunHTTPTest(o *HTTPRunnerOptions) (*HTTPRunnerResults, error) {
 			}
 			total.RetCodes[k] += httpstate[i].RetCodes[k]
 		}
+		total.TruncatedResponses += httpstate[i].TruncatedResponses
 		total.sizes.Transfer(httpstate[i].sizes)
 		total.headerSizes.Transfer(httpstate[i].headerSizes)
 		connectionStats.Transfer(connStats)
@@ -285,6 +291,11 @@ func RunHTTPTest(o *HTTPRunnerOptions) (*HTTPRunnerResults, error) {
 	}
 	for _, k := range keys {
 		_, _ = fmt.Fprintf(out, "Code %3d : %d (%.1f %%)\n", k, total.RetCodes[k], 100.*float64(total.RetCodes[k])/totalCount)
+	}
+	if total.TruncatedResponses > 0 {
+		_, _ = fmt.Fprintf(out,
+			"Warning: %d responses truncated to the %d KB fast client buffer, increase -httpbufferkb or use -stdclient\n",
+			total.TruncatedResponses, BufferSizeKb)
 	}
 	total.HeaderSizes = total.headerSizes.Export()
 	total.Sizes = total.sizes.Export()
