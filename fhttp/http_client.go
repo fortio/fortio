@@ -753,6 +753,7 @@ type FastClient struct {
 	reuseCount     int
 	connectStats   *stats.Histogram
 	dataWriter     io.Writer
+	truncated      bool // last response didn't fit in the buffer
 }
 
 // GetIPAddress get ip address that DNS resolved to when using fast client and connection stats.
@@ -984,6 +985,7 @@ func (c *FastClient) StreamFetch(ctx context.Context) (int, int64, uint) {
 	c.code = SocketError
 	c.size = 0
 	c.headerLen = 0
+	c.truncated = false
 	// Connect or reuse existing socket:
 	conn := c.socket
 	reader := c.reader
@@ -1283,6 +1285,7 @@ func (c *FastClient) readResponse(conn *DelayedErrorReader, socket net.Conn, reu
 					if maxV > safecast.MustConv[int64](len(c.buffer)) {
 						log.S(log.Error, "Buffer too small for data", log.Attr("size", maxV), log.Attr("thread", c.id), log.Attr("run", c.runID))
 						keepAlive = false
+						c.truncated = true // we stop here, without necessarily having filled the buffer
 					} else {
 						if maxV <= c.size {
 							log.Debugf("[%d] Enough data to reach next chunk, skipping a read", c.id)
@@ -1295,6 +1298,11 @@ func (c *FastClient) readResponse(conn *DelayedErrorReader, socket net.Conn, reu
 			break // we're done!
 		}
 	} // end of big for loop
+	// Full buffer: keepAlive is still true if the response is known to end exactly there.
+	// Error responses are never read fully, no matter the size of the buffer.
+	if !keepAlive && codeIsOK(c.code) && c.size == safecast.MustConv[int64](len(c.buffer)) {
+		c.truncated = true
+	}
 	// Figure out whether to keep or close the socket:
 	if keepAlive && codeIsOK(c.code) && !c.reachedReuseThreshold() {
 		c.socket = socket // keep the open socket

@@ -28,6 +28,7 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -677,5 +678,73 @@ func TestRunnerErrors(t *testing.T) {
 	_, err = RunHTTPTest(&opts)
 	if err == nil {
 		t.Error("Expecting an error because of invalid url")
+	}
+}
+
+func TestRunnerTruncatedResponses(t *testing.T) {
+	oldBufferSizeKb := BufferSizeKb
+	BufferSizeKb = 4
+	defer func() { BufferSizeKb = oldBufferSizeKb }()
+	mux, addr := DynamicHTTPServer(false)
+	mux.HandleFunc("/echo", EchoHandler)
+	mux.HandleFunc("/chunked", oversizedChunks)
+	mux.HandleFunc("/exact", func(w http.ResponseWriter, _ *http.Request) {
+		// Headers are the same size for any date and any 4 digit Content-Length.
+		hdr := "HTTP/1.1 200 OK\r\nDate: Mon, 02 Jan 2006 15:04:05 GMT\r\nContent-Length: 3900\r\nContent-Type: text/plain\r\n\r\n"
+		data := make([]byte, 4*1024-len(hdr))
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Write(data)
+	})
+	mux.HandleFunc("/chunksize", func(w http.ResponseWriter, _ *http.Request) {
+		// Client stops when it sees the 8k chunk size, before filling its buffer.
+		conn, _, _ := http.NewResponseController(w).Hijack()
+		io.WriteString(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n2000\r\n")
+		conn.Close()
+	})
+	const numCalls = 6
+	tests := []struct {
+		name, path             string
+		stdClient, noKeepAlive bool
+		expected               int64
+	}{
+		{name: "content-length", path: "echo?size=8192", expected: numCalls},
+		{name: "no keepalive", path: "echo?size=8192", noKeepAlive: true, expected: numCalls},
+		{name: "server close", path: "echo?size=8192&close=true", expected: numCalls},
+		{name: "chunked", path: "chunked", expected: numCalls},
+		{name: "chunked later", path: "chunked?later", expected: numCalls},
+		{name: "chunk size only", path: "chunksize", expected: numCalls},
+		{name: "small", path: "echo?size=100"},
+		{name: "small no keepalive", path: "echo?size=100", noKeepAlive: true},
+		{name: "exact fit", path: "exact"},
+		{name: "error code", path: "echo?size=8192&status=500", noKeepAlive: true},
+		{name: "std client", path: "echo?size=8192", stdClient: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			opts := HTTPRunnerOptions{}
+			opts.QPS = -1
+			opts.NumThreads = 2
+			opts.Exactly = numCalls
+			opts.Out = &out
+			opts.URL = fmt.Sprintf("http://localhost:%d/%s", addr.Port, tt.path)
+			opts.DisableFastClient = tt.stdClient
+			opts.DisableKeepAlive = tt.noKeepAlive
+			res, err := RunHTTPTest(&opts)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tt.name == "exact fit" && res.Sizes.Max != float64(BufferSizeKb*1024) {
+				t.Errorf("exact fit test got size %v, not exactly the buffer size", res.Sizes.Max)
+			}
+			if res.TruncatedResponses != tt.expected {
+				t.Errorf("got %d truncated responses, expected %d", res.TruncatedResponses, tt.expected)
+			}
+			warning := fmt.Sprintf("Warning: %d responses truncated", numCalls)
+			if found := strings.Contains(out.String(), warning); found != (tt.expected > 0) {
+				t.Errorf("warning in output: %t, expected %d truncated, output:\n%s", found, tt.expected, out.String())
+			}
+		})
 	}
 }
