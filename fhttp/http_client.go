@@ -734,6 +734,7 @@ type FastClient struct {
 	port         string
 	http10       bool // HTTP 1.0, simplest: no Host, forced no keepAlive, no parsing
 	keepAlive    bool
+	isHead       bool // HEAD request: the response has headers only
 	parseHeaders bool // don't bother in http/1.0
 	halfClose    bool // allow/do half close when keepAlive is false
 	reqTimeout   time.Duration
@@ -829,6 +830,7 @@ func NewFastClient(o *HTTPOptions) (Fetcher, error) { //nolint:funlen // yes it'
 	// note: Host includes the port
 	bc := FastClient{
 		url: o.URL, host: url.Host, hostname: url.Hostname(), port: url.Port(),
+		isHead: method == http.MethodHead,
 		http10: o.HTTP10, halfClose: o.AllowHalfClose, logErrors: o.LogErrors, id: o.ID, runID: o.UniqueID,
 		https: o.https, connReuseRange: o.ConnReuseRange, connReuse: connReuse,
 		resolve: o.Resolve, noResolveEachConn: o.NoResolveEachConn, ipAddrUsage: stats.NewOccurrence(),
@@ -1185,7 +1187,10 @@ func (c *FastClient) readResponse(conn *DelayedErrorReader, socket net.Conn, reu
 				if keepAlive {
 					var contentLength int64
 					found, offset := FoldFind(c.buffer[:c.headerLen], contentLengthHeader)
-					if found {
+					if c.isHead || c.code == http.StatusNoContent {
+						// No body follows, whatever the headers say (RFC 9112 section 6.3).
+						maxV = safecast.MustConv[int64](c.headerLen)
+					} else if found {
 						// Content-Length mode:
 						contentLength = ParseDecimal(c.buffer[offset+len(contentLengthHeader) : c.headerLen])
 						if contentLength < 0 {
