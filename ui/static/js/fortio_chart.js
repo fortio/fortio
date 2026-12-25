@@ -85,6 +85,30 @@ function formatDate (dStr) {
     pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds())
 }
 
+// Only runs with errors need an annotation on the multi-run chart.
+function errorSummary (res) {
+  const total = res.DurationHistogram.Count
+  if (!total) {
+    return ''
+  }
+  let errors
+  if (res.ErrorsDurationHistogram != null) {
+    errors = res.ErrorsDurationHistogram.Count
+  } else if (res.RetCodes) {
+    // Older HTTP, gRPC and TCP results only have return codes.
+    const ok = res.RetCodes[200] || res.RetCodes.SERVING || res.RetCodes.OK
+    if (!ok) {
+      return '100% errors!'
+    }
+    errors = total - ok
+  }
+  if (!errors) {
+    return ''
+  }
+  const percent = myRound(100 * errors / total, 2)
+  return (percent || '<0.01') + '% errors'
+}
+
 function makeTitle (res) {
   const title = []
   let firstLine = ''
@@ -108,32 +132,11 @@ function makeTitle (res) {
     }
   }
   percStr += ', max ' + myRound(1000.0 * res.DurationHistogram.Max, 3) + ' ms'
-  const total = res.DurationHistogram.Count
-  let errStr = 'no error'
   if (res.error) {
-    errStr = 'ERROR: ' + res.message + ' - ' + res.exception
-    title.push(errStr)
+    title.push('ERROR: ' + res.message + ' - ' + res.exception)
     return title
-  } else if (res.ErrorsDurationHistogram != null) {
-    // Newer simpler calculation when we have the ErrorsDurationHistogram:
-    const statusNotOk = res.ErrorsDurationHistogram.Count
-    if (statusNotOk !== 0) {
-      errStr = myRound(100.0 * statusNotOk / total, 2) + '% errors'
-    }
-  } else {
-    // Old calculation (for older saved data)
-    let statusOk = res.RetCodes[200]
-    if (!statusOk) { // gRPC or TCP results
-      statusOk = res.RetCodes.SERVING || res.RetCodes.OK
-    }
-    if (statusOk !== total) {
-      if (statusOk) {
-        errStr = myRound(100.0 * (total - statusOk) / total, 2) + '% errors'
-      } else {
-        errStr = '100% errors!'
-      }
-    }
   }
+  const errStr = errorSummary(res) || 'no error'
   let qpsLabel = 'qps'
   if (res.QPSLabel !== undefined) {
     qpsLabel = res.QPSLabel
@@ -571,7 +574,8 @@ function findData (slot, idx, res, p) {
 }
 
 function fortioAddToMultiResult (i, res) {
-  mchart.data.labels[i] = multiLabel(res)
+  const errors = errorSummary(res)
+  mchart.data.labels[i] = multiLabel(res) + (errors ? ' - ' + errors : '')
   mchart.data.datasets[0].data[i] = 1000.0 * res.DurationHistogram.Min
   findData(1, i, res, '50')
   mchart.data.datasets[2].data[i] = 1000.0 * res.DurationHistogram.Avg
@@ -580,7 +584,11 @@ function fortioAddToMultiResult (i, res) {
   findData(5, i, res, '99')
   findData(6, i, res, '99.9')
   mchart.data.datasets[7].data[i] = 1000.0 * res.DurationHistogram.Max
-  mchart.data.datasets[8].data[i] = res.ActualQPS
+  const qps = mchart.data.datasets[8]
+  qps.data[i] = res.ActualQPS
+  qps.pointRadius[i] = errors ? 6 : 3
+  qps.pointStyle[i] = errors ? 'rect' : 'circle'
+  qps.pointBackgroundColor[i] = errors ? 'red' : qps.backgroundColor
 }
 
 function endMultiChart (len) {
@@ -690,6 +698,9 @@ function makeMultiChart () {
         },
         {
           label: 'QPS',
+          pointRadius: [],
+          pointStyle: [],
+          pointBackgroundColor: [],
           yAxisID: 'qps',
           fill: false,
           stepped: true,
