@@ -865,6 +865,39 @@ func TestFastClientOversizedChunks(t *testing.T) {
 	}
 }
 
+// Responses without a body must not wait for one nor lose the keep-alive connection.
+func TestFastClientNoBodyResponses(t *testing.T) {
+	m, a := DynamicHTTPServer(false)
+	m.HandleFunc("/204", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	m.HandleFunc("/head", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100") // length of the body a GET would return
+	})
+	for _, tc := range []struct {
+		method, path string
+		code         int
+	}{
+		{http.MethodGet, "204", http.StatusNoContent},
+		{http.MethodHead, "head", http.StatusOK},
+	} {
+		o := NewHTTPOptions(fmt.Sprintf("http://localhost:%d/%s", a.Port, tc.path))
+		o.MethodOverride = tc.method
+		o.HTTPReqTimeOut = time.Second
+		client, _ := NewFastClient(o)
+		for i := range 2 {
+			code, data, headerLen := client.Fetch(context.Background())
+			if code != tc.code || len(data) != headerLen {
+				t.Errorf("%s %d: got code %d, %d bytes and %d header bytes", tc.method, i, code, len(data), headerLen)
+			}
+		}
+		if count := client.(*FastClient).socketCount; count != 1 {
+			t.Errorf("%s: used %d sockets instead of 1", tc.method, count)
+		}
+		client.Close()
+	}
+}
+
 func TestInvalidRequest(t *testing.T) {
 	o := HTTPOptions{
 		URL:            "http://www.google.com/", // valid url
